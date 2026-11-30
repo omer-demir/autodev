@@ -33,7 +33,7 @@ param sessionExecutorRoleDefinitionId string
 ])
 param sessionPoolNetworkMode string = 'bridge'
 
-param sessionPoolProfile string = 'python-hyperv-2cpu-2gi-egress'
+param sessionPoolProfile string = 'python-hyperv-1cpu-2gi-egress'
 
 @secure()
 @minLength(16)

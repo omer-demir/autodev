@@ -124,5 +124,6 @@ commands.
 * [Architecture](docs/architecture.md) and [design deep dives](docs/design/README.md)
 * [Architecture decision records](docs/adr/README.md)
 * [Azure deployment](docs/azure-deployment.md)
+* [Azure HTTPS pilot](docs/azure-pilot.md) with Entra sign-in and multiple Foundry models
 * [Product documentation](docs/product/README.md)
 * [Implementation story backlog](docs/stories/README.md)

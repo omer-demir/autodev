@@ -1,9 +1,12 @@
-@description('Azure region for the family demo build registry and dynamic session environment.')
+@description('Azure region for the pilot registry, dynamic session environment, and public HTTPS endpoint.')
 param location string = resourceGroup().location
 
 @minLength(5)
 @maxLength(18)
-param namePrefix string = 'autodev-family'
+param namePrefix string = 'autodev-pilot'
+
+@description('Optional Azure public DNS label. A unique label is generated when empty.')
+param publicDnsLabel string = ''
 
 @description('Log Analytics retention in days.')
 @minValue(30)
@@ -11,12 +14,29 @@ param logRetentionDays int = 30
 
 param tags object = {
   workload: 'autodev'
-  environment: 'family-demo'
+  environment: 'pilot'
 }
 
 var token = uniqueString(subscription().id, resourceGroup().id, namePrefix)
 var registryName = take(toLower(replace('${namePrefix}${token}acr', '-', '')), 50)
 var acrPullRoleId = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
+
+resource publicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = {
+  name: '${namePrefix}-public-ip'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Standard'
+  }
+  properties: {
+    publicIPAllocationMethod: 'Static'
+    publicIPAddressVersion: 'IPv4'
+    dnsSettings: {
+      domainNameLabel: empty(publicDnsLabel) ? '${namePrefix}-${token}' : publicDnsLabel
+      domainNameLabelScope: 'ResourceGroupReuse'
+    }
+  }
+}
 
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   #disable-next-line BCP334
@@ -65,6 +85,12 @@ resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   location: location
   tags: tags
   properties: {
+    workloadProfiles: [
+      {
+        name: 'Consumption'
+        workloadProfileType: 'Consumption'
+      }
+    ]
     appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsConfiguration: {
@@ -83,3 +109,6 @@ output sessionPullIdentityResourceId string = sessionPullIdentity.id
 output sessionPullIdentityClientId string = sessionPullIdentity.properties.clientId
 output containerAppsEnvironmentId string = environment.id
 output logAnalyticsWorkspaceId string = logs.id
+output publicIpName string = publicIp.name
+output publicIpAddress string = publicIp.properties.ipAddress
+output publicHostname string = publicIp.properties.dnsSettings.fqdn

@@ -11,16 +11,24 @@
     },
     "ghcr.io/devcontainers/features/node:1": {
       "version": "20",
-      "nodeGypDependencies": true
+      "nodeGypDependencies": true,
+      "pnpmVersion": "none"
+    },
+    "ghcr.io/devcontainers/features/azure-cli:1": {
+      "version": "latest"
     }
   },
   "containerEnv": {
+    "NPM_CONFIG_REGISTRY": "https://packagefeedproxy.microsoft.io/npm/",
+    "PIP_INDEX_URL": "https://packagefeedproxy.microsoft.io/pypi/simple/",
+    "UV_INDEX_URL": "https://packagefeedproxy.microsoft.io/pypi/simple/",
+    "OLLAMA_HOST": "http://host.docker.internal:11434",
     "WORKBENCH_OLLAMA_URL": "http://host.docker.internal:11434",
     "PYTHONUNBUFFERED": "1",
     "UV_LINK_MODE": "copy"
   },
   "mounts": [
-    "source=${localEnv:USERPROFILE}/.ssh,target=/mnt/host-ssh,type=bind,readonly"
+    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.ssh,target=/mnt/host-ssh,type=bind,readonly"
   ],
   "runArgs": [
     "--add-host=host.docker.internal:host-gateway"

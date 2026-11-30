@@ -6,7 +6,7 @@ param location string = resourceGroup().location
 @description('Lowercase alphanumeric session pool name.')
 param sessionPoolName string
 
-@description('Resource ID of an existing Azure Container Apps managed environment.')
+@description('Resource ID of an existing Workload profiles Container Apps environment with a Consumption profile.')
 param containerAppsEnvironmentId string
 
 @description('Full image reference for docker/azure-session, pinned by digest in production.')
@@ -24,21 +24,31 @@ param registryIdentityResourceId string
 ])
 param networkStatus string = 'EgressDisabled'
 
-@minValue(0)
+@description('Warm session instances to maintain. Must be less than maxConcurrentSessions.')
+@minValue(1)
 param readySessionInstances int = 1
 
-@minValue(1)
+@description('Maximum concurrent sessions. Must be greater than readySessionInstances.')
+@minValue(2)
 param maxConcurrentSessions int = 20
 
-@minValue(60)
+@minValue(300)
 @maxValue(3600)
 param cooldownPeriodInSeconds int = 300
 
-@minValue(1)
-param cpuCores int = 2
+@description('Whole CPU cores per session. Azure requires 2Gi of memory per CPU.')
+@allowed([
+  1
+  2
+])
+param cpuCores int = 1
 
-@description('Container memory such as 2Gi.')
-param memory string = '2Gi'
+@description('Use 2Gi for one CPU or 4Gi for two CPUs. Defaults to the matching size.')
+@allowed([
+  '2Gi'
+  '4Gi'
+])
+param memory string = cpuCores == 1 ? '2Gi' : '4Gi'
 
 @description('Log Analytics retention in days.')
 @minValue(30)
@@ -46,8 +56,12 @@ param logRetentionDays int = 30
 
 param tags object = {}
 
+var logWorkspaceName = length(sessionPoolName) <= 58
+  ? '${sessionPoolName}-logs'
+  : '${take(sessionPoolName, 44)}-${uniqueString(resourceGroup().id, sessionPoolName)}-logs'
+
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
-  name: '${sessionPoolName}-logs'
+  name: take(logWorkspaceName, 63)
   location: location
   tags: tags
   properties: {
@@ -58,7 +72,7 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   }
 }
 
-resource sessionPool 'Microsoft.App/sessionPools@2025-07-01' = {
+resource sessionPool 'Microsoft.App/sessionPools@2026-07-01' = {
   name: sessionPoolName
   location: location
   tags: tags
@@ -139,12 +153,6 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   scope: sessionPool
   properties: {
     workspaceId: logs.id
-    logs: [
-      {
-        categoryGroup: 'allLogs'
-        enabled: true
-      }
-    ]
     metrics: [
       {
         category: 'AllMetrics'

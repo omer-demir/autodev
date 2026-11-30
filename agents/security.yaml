@@ -37,7 +37,7 @@ environment:
   image: agentic-sdlc-sandbox:local
   network_mode: none
   workspace_access: read-only
-  pool_profile: python-hyperv-2cpu-2gi-no-egress
+  pool_profile: python-hyperv-1cpu-2gi-no-egress
 model:
   provider: ollama
   name: gemma4:e2b

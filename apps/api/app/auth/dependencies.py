@@ -56,6 +56,8 @@ def provision_oidc_principal(
                     "name") else None,
                 issuer=str(claims["iss"]),
             ))
+        # These models have no ORM relationships to order parent inserts.
+        session.flush()
         membership = Membership(
             user_id=user_id, organization_id=organization_id, role=role
         )

@@ -3,6 +3,17 @@ set -euo pipefail
 
 git config --global --add safe.directory "${PWD}"
 
+node scripts/configure-docker-workspace.mjs
+
+install -d -m 700 "${HOME}/.config/pip" "${HOME}/.config/uv"
+printf 'registry=%s\n' "${NPM_CONFIG_REGISTRY}" >"${HOME}/.npmrc"
+printf '[global]\nindex-url = %s\n' "${PIP_INDEX_URL}" >"${HOME}/.config/pip/pip.conf"
+printf 'index-url = "%s"\n' "${UV_INDEX_URL}" >"${HOME}/.config/uv/uv.toml"
+chmod 600 \
+  "${HOME}/.npmrc" \
+  "${HOME}/.config/pip/pip.conf" \
+  "${HOME}/.config/uv/uv.toml"
+
 if [[ -d /mnt/host-ssh ]]; then
   install -d -m 700 "${HOME}/.ssh"
   find "${HOME}/.ssh" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
@@ -13,11 +24,11 @@ if [[ -d /mnt/host-ssh ]]; then
 fi
 
 if [[ -f package-lock.json ]]; then
-  npm ci
+  npm ci --include=dev
 fi
 
 if [[ -f pyproject.toml ]]; then
-  uv sync --all-extras --dev
+  uv sync --frozen --all-extras --dev
 fi
 
 if [[ -f scripts/install-waza.sh ]]; then

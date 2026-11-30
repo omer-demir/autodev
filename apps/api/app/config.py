@@ -51,9 +51,10 @@ class Settings(BaseSettings):
     sandbox_image: str = "agentic-sdlc-sandbox:local"
     sandbox_provider: str = "docker"
     azure_session_pool_endpoint: str | None = None
+    azure_session_pool_no_egress_endpoint: str | None = None
     azure_session_pool_network_mode: str = "none"
-    azure_session_pool_profile: str = "python-hyperv-2cpu-2gi-egress"
-    azure_session_pool_cpu_limit: float = 2.0
+    azure_session_pool_profile: str = "python-hyperv-1cpu-2gi-egress"
+    azure_session_pool_cpu_limit: float = 1.0
     azure_session_pool_memory_mb: int = 2048
     github_token: str | None = None
     github_oauth_client_id: str | None = None

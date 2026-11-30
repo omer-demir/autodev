@@ -202,14 +202,8 @@ export interface TaskChangeDiff {
 export interface Artifacts {
   plan?: { requirements: string[]; steps: string[]; acceptance: string[] };
   changes?: {
-    files: {
-      path: string;
-      status: string;
-      additions: number;
-      deletions: number;
-      patch?: string;
-    }[];
-    diff: string;
+    file_count: number;
+    revision: string;
   };
   tests?: {
     passed: number;

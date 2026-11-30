@@ -6,12 +6,33 @@ from uuid import uuid4
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from app import registry
-from app.auth import OIDCAuthenticator, Principal, current_principal
+from app.auth import OIDCAuthenticator, Principal, current_principal, provision_oidc_principal
 from app.config import Settings
+from app.database import get_session
 from app.main import app
+from app.models import Membership, Organization, User
+
+
+@pytest.fixture
+def oidc_session():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+        assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        yield session
+    engine.dispose()
 
 
 def test_role_permissions_are_default_deny():
@@ -114,7 +135,81 @@ def test_oidc_authenticator_validates_signature_issuer_and_audience(monkeypatch)
         authenticator.decode(wrong_audience)
 
 
-def test_oidc_browser_login_issues_opaque_server_session():
+@pytest.mark.parametrize(
+    "existing_user,existing_organization",
+    [(False, False), (False, True), (True, False), (True, True)],
+    ids=[
+        "new-user-new-org", "new-user-existing-org",
+        "existing-user-new-org", "existing-user-existing-org",
+    ],
+)
+def test_oidc_provisioning_persists_identity_before_membership(
+    oidc_session, existing_user, existing_organization
+):
+    settings = Settings(auth_mode="oidc", oidc_organization_claim="tid")
+    claims = {
+        "sub": "pilot-user",
+        "iss": "https://identity.example.test",
+        "tid": "pilot-tenant",
+        "roles": ["viewer", "admin"],
+        "email": "operator@example.test",
+        "name": "Pilot Operator",
+    }
+    if existing_user:
+        oidc_session.add(User(id=claims["sub"], issuer=claims["iss"]))
+    if existing_organization:
+        oidc_session.add(Organization(id=claims["tid"], name="Pilot"))
+    oidc_session.commit()
+
+    principal = provision_oidc_principal(oidc_session, claims, settings, None)
+
+    assert principal.user_id == claims["sub"]
+    assert principal.organization_id == claims["tid"]
+    assert principal.role == "admin"
+    assert oidc_session.get(User, claims["sub"]) is not None
+    assert oidc_session.get(Organization, claims["tid"]) is not None
+    membership = oidc_session.get(Membership, (claims["sub"], claims["tid"]))
+    assert membership is not None
+    assert membership.role == "admin"
+
+    returning_principal = provision_oidc_principal(
+        oidc_session, {**claims, "roles": ["viewer"]}, settings, None
+    )
+    assert returning_principal.role == "admin"
+    assert len(oidc_session.exec(select(User)).all()) == 1
+    assert len(oidc_session.exec(select(Organization)).all()) == 1
+    assert len(oidc_session.exec(select(Membership)).all()) == 1
+
+
+@pytest.mark.parametrize(
+    "auto_provision,requested_org",
+    [(False, None), (True, "unrelated-organization")],
+)
+def test_oidc_provisioning_rejects_unapproved_membership_without_writing_identity(
+    oidc_session, auto_provision, requested_org
+):
+    settings = Settings(
+        auth_mode="oidc",
+        oidc_auto_provision=auto_provision,
+        oidc_organization_claim="tid",
+    )
+    claims = {
+        "sub": "pilot-user",
+        "iss": "https://identity.example.test",
+        "tid": "pilot-tenant",
+        "roles": ["admin"],
+    }
+    with pytest.raises(HTTPException) as error:
+        provision_oidc_principal(oidc_session, claims, settings, requested_org)
+
+    assert error.value.status_code == 403
+    assert not oidc_session.exec(select(User)).all()
+    assert not oidc_session.exec(select(Organization)).all()
+    assert not oidc_session.exec(select(Membership)).all()
+
+
+def test_oidc_browser_login_issues_opaque_server_session(oidc_session, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_session, lambda: oidc_session)
     settings = Settings(
         auth_mode="oidc",
         oidc_issuer="https://identity.example.test",

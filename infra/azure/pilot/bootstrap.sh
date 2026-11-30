@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
+# Deployment revision (reapplies bootstrap after secret rotation): __BOOTSTRAP_REVISION__
 set -Eeuo pipefail
+umask 077
 
 exec > >(tee -a /var/log/autodev-bootstrap.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
@@ -34,6 +36,9 @@ install -d -m 0750 /opt/autodev
 install -d -m 0750 /opt/autodev/data/postgres
 install -d -m 0750 /opt/autodev/data/redis
 install -d -m 0750 /opt/autodev/data/workspaces
+install -d -m 0750 /opt/autodev/data/agentmesh
+install -d -m 0750 /opt/autodev/data/caddy
+install -d -m 0750 /opt/autodev/data/caddy-config
 
 retry 30 10 az login --identity --allow-no-subscriptions --output none
 retry 30 10 az acr login --name '__REGISTRY_NAME__' --output none
@@ -55,11 +60,9 @@ validate_env_secret() {
   fi
 }
 
-cloudflare_tunnel_token="$(get_secret cloudflare-tunnel-token)"
 postgres_password="$(get_secret postgres-password)"
 credential_master_key="$(get_secret credential-master-key)"
 oidc_client_secret="$(get_secret oidc-client-secret)"
-validate_env_secret CLOUDFLARE_TUNNEL_TOKEN "${cloudflare_tunnel_token}"
 validate_env_secret POSTGRES_PASSWORD "${postgres_password}"
 validate_env_secret WORKBENCH_CREDENTIAL_MASTER_KEY "${credential_master_key}"
 validate_env_secret WORKBENCH_OIDC_CLIENT_SECRET "${oidc_client_secret}"
@@ -70,10 +73,12 @@ from urllib.parse import quote
 print(quote(os.environ["POSTGRES_PASSWORD"], safe=""))
 PY
 )"
+model_pricing="$(printf '%s' '__MODEL_PRICING_BASE64__' | base64 --decode)"
+validate_env_secret WORKBENCH_MODEL_PRICING_JSON "${model_pricing}"
+printf '%s' '__MODEL_CHECK_BASE64__' | base64 --decode >/opt/autodev/check-models.py
 
 cat >/opt/autodev/.env <<EOF
 POSTGRES_PASSWORD='${postgres_password}'
-CLOUDFLARE_TUNNEL_TOKEN='${cloudflare_tunnel_token}'
 WORKBENCH_DATABASE_URL='postgresql+psycopg://autodev:${postgres_password_encoded}@postgres:5432/autodev'
 WORKBENCH_EXECUTION_DISPATCH='durable'
 WORKBENCH_REDIS_URL='redis://redis:6379/0'
@@ -94,6 +99,11 @@ WORKBENCH_MODEL_FALLBACK_NAME='__FOUNDRY_DEFAULT_MODEL__'
 WORKBENCH_FOUNDRY_RESPONSES_ENDPOINT='__FOUNDRY_ENDPOINT__'
 WORKBENCH_FOUNDRY_MODEL='__FOUNDRY_DEFAULT_MODEL__'
 WORKBENCH_FOUNDRY_MODELS='__FOUNDRY_MODELS__'
+WORKBENCH_FOUNDRY_ANTHROPIC_ENDPOINT='__FOUNDRY_ANTHROPIC_ENDPOINT__'
+WORKBENCH_FOUNDRY_ANTHROPIC_MODELS='__FOUNDRY_ANTHROPIC_MODELS__'
+WORKBENCH_FOUNDRY_IMAGE_GENERATION_DEPLOYMENT='__FOUNDRY_IMAGE_GENERATION_DEPLOYMENT__'
+WORKBENCH_FOUNDRY_REASONING_SUMMARY='__FOUNDRY_REASONING_SUMMARY__'
+WORKBENCH_MODEL_PRICING_JSON='${model_pricing}'
 WORKBENCH_EVALUATOR_PROVIDER='ollama'
 WORKBENCH_EVALUATOR_MODEL='gemma4:e2b'
 WORKBENCH_MODEL_REQUEST_TIMEOUT_SECONDS='300'
@@ -103,8 +113,10 @@ WORKBENCH_MAX_AGENT_STEPS='30'
 WORKBENCH_SANDBOX_PROVIDER='azure'
 WORKBENCH_AZURE_SESSION_POOL_ENDPOINT='__SESSION_POOL_ENDPOINT__'
 WORKBENCH_AZURE_SESSION_POOL_NETWORK_MODE='__SESSION_POOL_NETWORK_MODE__'
-WORKBENCH_AZURE_SESSION_POOL_PROFILE='python-hyperv-2cpu-2gi-family'
-WORKBENCH_AZURE_SESSION_POOL_CPU_LIMIT='2'
+WORKBENCH_AZURE_SESSION_POOL_PROFILE='__SESSION_POOL_PROFILE__'
+WORKBENCH_AZURE_SESSION_POOL_NO_EGRESS_ENDPOINT='__NO_EGRESS_SESSION_POOL_ENDPOINT__'
+WORKBENCH_AGENT_IDENTITY_DIR='/data/agentmesh'
+WORKBENCH_AZURE_SESSION_POOL_CPU_LIMIT='1'
 WORKBENCH_AZURE_SESSION_POOL_MEMORY_MB='2048'
 WORKBENCH_CREDENTIAL_PROVIDER='azure_key_vault'
 WORKBENCH_AZURE_KEY_VAULT_URL='https://__KEY_VAULT_NAME__.vault.azure.net'
@@ -132,11 +144,24 @@ EOF
 chmod 0600 /opt/autodev/.env
 
 cat >/opt/autodev/Caddyfile <<'EOF'
-:8080 {
-  encode zstd gzip
+{
+  auto_https disable_redirects
+  servers {
+    protocols h1 h2
+  }
+}
+
+__CUSTOM_DOMAIN__ {
+  tls {
+    issuer acme {
+      disable_http_challenge
+    }
+  }
 
   @api path /api/* /health
-  reverse_proxy @api api:8000
+  reverse_proxy @api api:8000 {
+    flush_interval -1
+  }
   reverse_proxy web:3000
 
   header {
@@ -148,7 +173,7 @@ cat >/opt/autodev/Caddyfile <<'EOF'
 EOF
 
 cat >/opt/autodev/compose.yaml <<'EOF'
-name: autodev-family
+name: autodev-pilot
 
 services:
   postgres:
@@ -193,6 +218,7 @@ services:
       retries: 30
     volumes:
       - /opt/autodev/data/workspaces:/workspaces
+      - /opt/autodev/data/agentmesh:/data/agentmesh
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -207,6 +233,7 @@ services:
       WORKBENCH_OTEL_SERVICE_NAME: autodev-worker
     volumes:
       - /opt/autodev/data/workspaces:/workspaces
+      - /opt/autodev/data/agentmesh:/data/agentmesh
     depends_on:
       api: {condition: service_healthy}
     networks: [control]
@@ -225,19 +252,15 @@ services:
     image: __GATEWAY_IMAGE__
     restart: unless-stopped
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    ports:
+      - "443:443/tcp"
     volumes:
       - /opt/autodev/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /opt/autodev/data/caddy:/data
+      - /opt/autodev/data/caddy-config:/config
     depends_on:
       api: {condition: service_healthy}
       web: {condition: service_started}
-    networks: [control]
-
-  cloudflared:
-    image: __CLOUDFLARED_IMAGE__
-    restart: unless-stopped
-    command: ["tunnel", "--no-autoupdate", "run", "--token", "${CLOUDFLARE_TUNNEL_TOKEN}"]
-    depends_on:
-      gateway: {condition: service_started}
     networks: [control]
 
 networks:
@@ -253,7 +276,8 @@ az login --identity --allow-no-subscriptions --output none
 az acr login --name '__REGISTRY_NAME__' --output none
 for attempt in $(seq 1 30); do
   if docker compose pull; then
-    docker compose up --detach --remove-orphans
+    docker compose run --rm --no-deps gateway caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+    docker compose up --detach --remove-orphans --wait --wait-timeout 600
     exit 0
   fi
   echo "Image pull attempt ${attempt} failed; retrying in 10 seconds" >&2
@@ -265,7 +289,7 @@ chmod 0750 /opt/autodev/start.sh
 
 cat >/etc/systemd/system/autodev.service <<'EOF'
 [Unit]
-Description=AutoDev family deployment
+Description=AutoDev pilot deployment
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
@@ -326,7 +350,7 @@ EOF
 
 systemctl daemon-reload
 systemctl enable autodev.service autodev-backup.timer
-retry 30 10 systemctl start autodev.service
+retry 3 10 systemctl restart autodev.service
 systemctl start autodev-backup.timer
 
-echo "AutoDev bootstrap completed. Cloudflare must route the public hostname to http://gateway:8080."
+echo "AutoDev bootstrap completed. HTTPS endpoint: __WEB_APP_URL__"

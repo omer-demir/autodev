@@ -1,0 +1,37 @@
+{
+  "defaultModel": "gpt-6-luna",
+  "deployments": [
+    {
+      "name": "gpt-6-luna",
+      "format": "OpenAI",
+      "model": "gpt-6-luna",
+      "version": "2026-09-22",
+      "sku": "GlobalStandard",
+      "capacity": 10
+    },
+    {
+      "name": "gpt-6-sol",
+      "format": "OpenAI",
+      "model": "gpt-6-sol",
+      "version": "2026-09-22",
+      "sku": "GlobalStandard",
+      "capacity": 10
+    },
+    {
+      "name": "gpt-5.4",
+      "format": "OpenAI",
+      "model": "gpt-5.4",
+      "version": "2026-03-05",
+      "sku": "GlobalStandard",
+      "capacity": 10
+    },
+    {
+      "name": "gpt-5.4-mini",
+      "format": "OpenAI",
+      "model": "gpt-5.4-mini",
+      "version": "2026-03-17",
+      "sku": "GlobalStandard",
+      "capacity": 10
+    }
+  ]
+}

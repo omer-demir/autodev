@@ -1,5 +1,5 @@
 FROM node:22-bookworm-slim AS node-tools
-ARG NPM_CONFIG_REGISTRY=https://packagefeedproxy.microsoft.io/npm/
+ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends g++ make python3 \
 	&& npm install --global @microsoft/vally-cli@0.17.0 @github/copilot@1.0.85 \

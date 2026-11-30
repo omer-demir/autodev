@@ -1,5 +1,5 @@
 FROM node:22-alpine AS build
-ARG NPM_CONFIG_REGISTRY=https://packagefeedproxy.microsoft.io/npm/
+ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/web/package.json ./apps/web/package.json

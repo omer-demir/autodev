@@ -17,7 +17,7 @@ environment:
   image: agentic-sdlc-sandbox:local
   network_mode: bridge
   workspace_access: read-write
-  pool_profile: python-hyperv-2cpu-2gi-egress
+  pool_profile: python-hyperv-1cpu-2gi-egress
   setup_instructions: Inspect the repository and use its existing conventions and checks.
 model:
   provider: copilot
@@ -38,7 +38,7 @@ mcp_servers:
   - workspace
 harness:
   id: workspace
-  version: 1.0.0
+  version: 1.1.0
 approval:
   - git.commit
   - git.push

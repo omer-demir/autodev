@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -134,7 +133,8 @@ async def recover_interrupted_tasks() -> None:
             await cleanup_sandbox(session, task.id, "API restart recovery")
 
 
-async def update_phase(session: Session, task: Task, status: TaskStatus, phase: str, progress: int) -> None:
+async def update_phase(session: Session, task: Task, status: TaskStatus) -> None:
+    """Persist the supervisor-defined phase, progress, and transition evidence."""
     transition = await workflow_supervisor.transition(
         task.id, task.agent_id, status, task.progress
     )
@@ -191,6 +191,22 @@ async def update_phase(session: Session, task: Task, status: TaskStatus, phase: 
         "event": "task.updated",
         "task_id": task.id,
         "organization_id": task.organization_id,
+    })
+
+
+async def _create_sandbox(
+    name: str, workspace: Path, environment: dict[str, Any],
+) -> dict[str, Any]:
+    return await sandbox_provider.create({
+        "name": name,
+        "workspace": str(workspace),
+        "image": environment.get("image"),
+        "network_mode": environment.get("network_mode", "none"),
+        "workspace_access": environment.get("workspace_access", "read-write"),
+        "pool_profile": environment.get(
+            "pool_profile", get_settings().azure_session_pool_profile
+        ),
+        "environment": environment.get("variables", {}),
     })
 
 
@@ -483,17 +499,9 @@ async def _run_executable_workflow(
         primary_stage = agent_id == task.agent_id
         stage_container_id = container_id
         if not primary_stage:
-            created = await sandbox_provider.create({
-                "name": f"agentic-sdlc-{task.id.lower()}-{stage_id}",
-                "workspace": str(workspace),
-                "image": environment.get("image"),
-                "network_mode": environment.get("network_mode", "none"),
-                "workspace_access": environment.get("workspace_access", "read-write"),
-                "pool_profile": environment.get(
-                    "pool_profile", get_settings().azure_session_pool_profile
-                ),
-                "environment": environment.get("variables", {}),
-            })
+            created = await _create_sandbox(
+                f"agentic-sdlc-{task.id.lower()}-{stage_id}", workspace, environment
+            )
             stage_container_id = str(created["container_id"])
         try:
             summary = await AgentRuntime().run(
@@ -660,7 +668,7 @@ async def run_task(task_id: str) -> None:
                 verified_identity.did,
                 data={"agent_did": verified_identity.did},
             )
-            await update_phase(session, task, TaskStatus.INTAKE, "Repository", 5)
+            await update_phase(session, task, TaskStatus.INTAKE)
             await record_event(session, task_id, "repository.materializing", "Preparing repository", project.repository_url or project.repository_path)
             workspace_target = Path(
                 get_settings().workspace_dir).resolve() / task_id / "repo"
@@ -689,18 +697,9 @@ async def run_task(task_id: str) -> None:
             agent_definition = get_definition(
                 "agents", task.agent_id.removeprefix("did:local:"))["data"]
             environment = agent_definition.get("environment", {})
-            sandbox_name = f"agentic-sdlc-{task_id.lower()}"
-            created = await sandbox_provider.create({
-                "name": sandbox_name,
-                "workspace": str(workspace),
-                "image": environment.get("image"),
-                "network_mode": environment.get("network_mode", "none"),
-                "workspace_access": environment.get("workspace_access", "read-write"),
-                "pool_profile": environment.get(
-                    "pool_profile", get_settings().azure_session_pool_profile
-                ),
-                "environment": environment.get("variables", {}),
-            })
+            created = await _create_sandbox(
+                f"agentic-sdlc-{task_id.lower()}", workspace, environment
+            )
             sandbox = session.exec(select(Sandbox).where(
                 Sandbox.task_id == task_id)).first()
             if not sandbox:
@@ -725,7 +724,7 @@ async def run_task(task_id: str) -> None:
                 session, task_id, "rpi.research", "RPI research initialized",
                 "The isolated repository and governed agent context are ready for bounded evidence gathering",
             )
-            await update_phase(session, task, TaskStatus.PLANNING, "Agent", 15)
+            await update_phase(session, task, TaskStatus.PLANNING)
             plan = {
                 "requirements": [task.description],
                 "steps": [
@@ -783,9 +782,7 @@ async def run_task(task_id: str) -> None:
                 failed_model: str, error: str, attempts: int
             ) -> ModelRecoveryDecision:
                 settings = get_settings()
-                await update_phase(
-                    session, task, TaskStatus.AWAITING_MODEL, "Model recovery", task.progress
-                )
+                await update_phase(session, task, TaskStatus.AWAITING_MODEL)
                 decision_task = asyncio.create_task(model_recovery_broker.request(
                     task_id=task_id,
                     provider=settings.model_provider,
@@ -816,9 +813,7 @@ async def run_task(task_id: str) -> None:
                     task.model_name = decision.model
                     session.add(task)
                     session.commit()
-                await update_phase(
-                    session, task, TaskStatus.IMPLEMENTATION, "Implementation", task.progress
-                )
+                await update_phase(session, task, TaskStatus.IMPLEMENTATION)
                 await record_event(
                     session, task_id, "model.recovery_resolved",
                     "Model recovery decision received",
@@ -840,7 +835,7 @@ async def run_task(task_id: str) -> None:
             session_context = [
                 f"{item.role.title()}: {item.content}" for item in session_messages[-20:]
             ]
-            await update_phase(session, task, TaskStatus.IMPLEMENTATION, "Implementation", 35)
+            await update_phase(session, task, TaskStatus.IMPLEMENTATION)
             if workflow_definition.get("stages"):
                 final_message = await _run_executable_workflow(
                     session=session,
@@ -885,23 +880,14 @@ async def run_task(task_id: str) -> None:
                     Event.type == "tool.completed",
                 ).order_by(Event.id)
             ).all()
-            research = {
-                "tools": [
-                    {"tool": event.title, "detail": event.detail}
-                    for event in research_events
-                    if event.title in {
-                        "list_files", "search_text", "read_file",
-                        "read_repository_file",
-                    }
-                ],
-                "evidence_count": sum(
-                    event.title in {
-                        "list_files", "search_text", "read_file",
-                        "read_repository_file",
-                    }
-                    for event in research_events
-                ),
-            }
+            research_tools = [
+                {"tool": event.title, "detail": event.detail}
+                for event in research_events
+                if event.title in {
+                    "list_files", "search_text", "read_file", "read_repository_file",
+                }
+            ]
+            research = {"tools": research_tools, "evidence_count": len(research_tools)}
             await _save_artifact(session, task_id, "rpi-research", research)
             await _save_artifact(session, task_id, "rpi-implementation", {
                 "summary": final_message,
@@ -915,7 +901,7 @@ async def run_task(task_id: str) -> None:
             )
             await record_event(session, task_id, "file.modified", "Repository changes collected", f"{len(changes['files'])} files changed")
 
-            await update_phase(session, task, TaskStatus.TESTING, "Testing", 65)
+            await update_phase(session, task, TaskStatus.TESTING)
             test_events = [
                 event for event in session.exec(
                     select(Event).where(
@@ -939,14 +925,14 @@ async def run_task(task_id: str) -> None:
             await _save_artifact(session, task_id, "tests", tests)
             await record_event(session, task_id, "test.completed", "Tests completed", tests["output"][-2000:], "info" if tests["exit_code"] in {0, None} else "warning")
 
-            await update_phase(session, task, TaskStatus.SECURITY, "Security", 78)
+            await update_phase(session, task, TaskStatus.SECURITY)
             security = await _run_security(workspace)
             await _save_artifact(session, task_id, "security", security)
             scanner_summary = ", ".join(
                 f"{name}: {status}" for name, status in security["scanners"].items())
             await record_event(session, task_id, "security.completed", "Security scans completed", scanner_summary, "warning" if security["medium"] else "info")
 
-            await update_phase(session, task, TaskStatus.REVIEW, "Review", 88)
+            await update_phase(session, task, TaskStatus.REVIEW)
             await _save_artifact(session, task_id, "plan", plan)
             review = {
                 "summary": final_message,
@@ -975,25 +961,17 @@ async def run_task(task_id: str) -> None:
             evidence_provider.write(task_id, "governance", {
                                     "policy": "development-v1", "agent": task.agent_id})
 
-            if task.mode == "assessment":
-                await update_phase(session, task, TaskStatus.DONE, "Done", 100)
-                await record_event(
-                    session, task_id, "task.completed", "Assessment completed",
-                    "Read-only assessment completed; no repository change or commit was required",
-                )
-                evidence_provider.write(task_id, "result", {
-                    "status": "DONE", "task_id": task_id, "mode": task.mode,
-                    "workspace": str(workspace), "summary": final_message,
-                })
-                return
-            if task.selected_agents and not changes["files"]:
-                await update_phase(session, task, TaskStatus.DONE, "Done", 100)
+            if task.mode == "assessment" or (task.selected_agents and not changes["files"]):
+                await update_phase(session, task, TaskStatus.DONE)
                 await record_event(
                     session,
                     task_id,
                     "task.completed",
-                    "Chat completed",
-                    final_message,
+                    "Assessment completed" if task.mode == "assessment" else "Chat completed",
+                    (
+                        "Read-only assessment completed; no repository change or commit was required"
+                        if task.mode == "assessment" else final_message
+                    ),
                 )
                 evidence_provider.write(task_id, "result", {
                     "status": "DONE",
@@ -1027,17 +1005,17 @@ async def run_task(task_id: str) -> None:
                                   "task_id": task_id, "workspace": str(workspace)}
                 session.add(approval)
                 session.commit()
-                await update_phase(session, task, TaskStatus.AWAITING_APPROVAL, "Approval", 95)
+                await update_phase(session, task, TaskStatus.AWAITING_APPROVAL)
                 await record_event(session, task_id, "approval.created", "Commit approval requested", "Review the real worktree diff before authorizing this one commit", "warning")
             elif decision.decision == Decision.ALLOW:
                 await complete_approval(task_id)
         except asyncio.CancelledError:
-            await update_phase(session, task, TaskStatus.CANCELLED, "Cancelled", task.progress)
+            await update_phase(session, task, TaskStatus.CANCELLED)
             session_span.set_status(Status(StatusCode.ERROR, "cancelled"))
             raise
         except Exception as exc:
             mark_error(session_span, exc)
-            await update_phase(session, task, TaskStatus.FAILED, "Failed", task.progress)
+            await update_phase(session, task, TaskStatus.FAILED)
             await record_event(session, task_id, "task.failed", "Task failed", str(exc), "error")
         finally:
             if workspace and workspace.exists():
@@ -1275,7 +1253,7 @@ async def complete_approval(task_id: str) -> None:
             raise RuntimeError(commit.stderr.strip() or "Commit failed")
         revision = (await asyncio.to_thread(_git, workspace, ["rev-parse", "HEAD"])).stdout.strip()
         await record_event(session, task_id, "git.commit", "Commit created", revision)
-        await update_phase(session, task, TaskStatus.DONE, "Done", 100)
+        await update_phase(session, task, TaskStatus.DONE)
         await record_event(session, task_id, "task.completed", "Task completed", "Worktree and evidence are preserved")
         result = {"status": "DONE", "commit": revision,
                   "task_id": task_id, "workspace": str(workspace)}

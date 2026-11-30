@@ -9,8 +9,11 @@ from uuid import uuid4
 import pytest
 from sqlmodel import Session, select
 
+from app.config import get_settings
 from app.database import create_db_and_tables, engine
-from app.models import Event, Project, Sandbox, Task, TaskArtifact
+from app.models import Event, Project, Sandbox, Task, TaskArtifact, TaskStatus
+from app.providers import Decision
+from app.runtime_supervision import LocalRuntimeSupervisor
 from app.workflow import (
     _commit_subject,
     _collect_changes,
@@ -18,7 +21,9 @@ from app.workflow import (
     _run_executable_workflow,
     _save_artifact,
     cleanup_sandbox,
+    run_task,
 )
+from app.workflow_supervisor import WorkflowSupervisor
 
 
 @pytest.fixture(autouse=True)
@@ -261,7 +266,177 @@ async def test_cleanup_failure_is_recorded_without_changing_status():
 
 
 @pytest.mark.asyncio
-async def test_executable_workflow_hands_off_artifacts_and_uses_stage_sandbox():
+@pytest.mark.parametrize("environment", [
+    {},
+    {
+        "image": "agent:local",
+        "network_mode": "bridge",
+        "workspace_access": "read-only",
+        "pool_profile": "custom-pool",
+        "variables": {"AGENT_MODE": "review"},
+    },
+], ids=["default-environment", "custom-environment"])
+@pytest.mark.parametrize(
+    "mode,selected_agents,has_changes,expected_status,completion_title",
+    [
+        ("assessment", [], False, TaskStatus.DONE, "Assessment completed"),
+        ("assessment", [], True, TaskStatus.DONE, "Assessment completed"),
+        ("assessment", ["did:local:developer"], False, TaskStatus.DONE, "Assessment completed"),
+        ("change", ["did:local:developer"], False, TaskStatus.DONE, "Chat completed"),
+        ("change", [], False, TaskStatus.FAILED, None),
+        ("change", [], True, TaskStatus.AWAITING_APPROVAL, None),
+        ("change", ["did:local:developer"], True, TaskStatus.AWAITING_APPROVAL, None),
+    ],
+)
+async def test_run_task_preserves_completion_and_evidence(
+    tmp_path, environment, mode, selected_agents, has_changes, expected_status,
+    completion_title,
+):
+    task_id = f"TASK-COMPLETION-{uuid4().hex}"
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    summary = "Completed the requested work"
+    research_tools = [
+        "list_files", "search_text", "read_file", "read_repository_file", "read_file",
+    ]
+
+    async def run_agent(_runtime, **kwargs):
+        for tool in [*research_tools, "write_file"]:
+            await kwargs["callback"](
+                "tool.completed", tool, f"Result from {tool}", "info", {},
+            )
+        return summary
+
+    with Session(engine) as session:
+        project = Project(name=task_id, repository_path=str(workspace))
+        session.add(project)
+        session.commit()
+        session.refresh(project)
+        session.add(Task(
+            id=task_id,
+            project_id=project.id,
+            title="Completion test",
+            description="Preserve task completion behavior",
+            mode=mode,
+            selected_agents=selected_agents,
+        ))
+        session.commit()
+
+    with (
+        patch("app.workflow.get_definition", return_value={"data": {
+            "environment": environment,
+        }}),
+        patch(
+            "app.workflow.agent_identity_service.verify",
+            return_value=SimpleNamespace(did="did:verified:developer"),
+        ),
+        patch("app.workflow.materialize_repository", new=AsyncMock(return_value=workspace)),
+        patch("app.workflow.workspace_snapshots.latest", return_value=None),
+        patch("app.workflow.workspace_snapshots.restore_latest", new=AsyncMock(return_value=None)),
+        patch("app.workflow.workspace_snapshots.checkpoint", new=AsyncMock(
+            return_value=SimpleNamespace(id="revision-1", digest="digest-1"),
+        )),
+        patch(
+            "app.workflow.workflow_supervisor",
+            new=WorkflowSupervisor(LocalRuntimeSupervisor()),
+        ),
+        patch("app.workflow.AgentRuntime.run", new=run_agent),
+        patch("app.workflow._collect_changes", return_value={
+            "files": [{"path": "changed.py"}] if has_changes else [],
+            "diff": "",
+            "status": "",
+        }),
+        patch("app.workflow._run_security", new=AsyncMock(return_value={
+            "high": 0, "medium": 0, "low": 0, "scanners": {},
+        })),
+        patch("app.workflow.sandbox_provider.create", new=AsyncMock(return_value={
+            "container_id": "test-container",
+            "status": "READY",
+            "workspace": "/workspace",
+            "network_policy": "none",
+            "image": "agent:local",
+        })) as create,
+        patch("app.workflow.sandbox_provider.kill", new=AsyncMock()),
+        patch("app.workflow.governance.evaluate", new=AsyncMock(return_value=SimpleNamespace(
+            decision=Decision.REQUIRE_APPROVAL,
+        ))) as evaluate,
+        patch("app.workflow.evidence_provider.write") as write_evidence,
+    ):
+        await run_task(task_id)
+
+    request = create.await_args.args[0]
+    assert request == {
+        "name": f"agentic-sdlc-{task_id.lower()}",
+        "workspace": str(workspace),
+        "image": environment.get("image"),
+        "network_mode": environment.get("network_mode", "none"),
+        "workspace_access": environment.get("workspace_access", "read-write"),
+        "pool_profile": environment.get(
+            "pool_profile", get_settings().azure_session_pool_profile
+        ),
+        "environment": environment.get("variables", {}),
+    }
+    with Session(engine) as session:
+        task = session.get(Task, task_id)
+        assert task is not None
+        assert task.status == expected_status
+        assert (task.phase, task.progress) == {
+            TaskStatus.DONE: ("Done", 100),
+            TaskStatus.FAILED: ("Failed", 88),
+            TaskStatus.AWAITING_APPROVAL: ("Approval", 95),
+        }[expected_status]
+        events = session.exec(
+            select(Event).where(Event.task_id == task_id).order_by(Event.id)
+        ).all()
+        completed = [event for event in events if event.type == "task.completed"]
+        if completion_title:
+            assert len(completed) == 1
+            assert completed[0].title == completion_title
+            assert completed[0].detail == (
+                "Read-only assessment completed; no repository change or commit was required"
+                if mode == "assessment" else summary
+            )
+            evaluate.assert_not_awaited()
+            write_evidence.assert_any_call(task_id, "result", {
+                "status": "DONE", "task_id": task_id, "mode": mode,
+                "workspace": str(workspace), "summary": summary,
+            })
+        else:
+            assert not completed
+            evaluate.assert_awaited_once()
+            if expected_status == TaskStatus.FAILED:
+                failure = next(event for event in events if event.type == "task.failed")
+                assert failure.detail == (
+                    "The change task completed without modifying the repository. "
+                    "Use assessment mode for read-only reviews."
+                )
+        research = session.exec(select(TaskArtifact).where(
+            TaskArtifact.task_id == task_id,
+            TaskArtifact.kind == "rpi-research",
+        )).one().content
+        assert research == {
+            "tools": [
+                {"tool": tool, "detail": f"Result from {tool}"}
+                for tool in research_tools
+            ],
+            "evidence_count": len(research_tools),
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage_environment", [
+    {},
+    {
+        "image": "implementation:local",
+        "workspace_access": "read-write",
+        "network_mode": "bridge",
+        "pool_profile": "implementation-pool",
+        "variables": {"AGENT_MODE": "implementation"},
+    },
+], ids=["default-environment", "custom-environment"])
+async def test_executable_workflow_hands_off_artifacts_and_uses_stage_sandbox(
+    stage_environment,
+):
     task = SimpleNamespace(
         id="TASK-STAGES",
         workflow_id="delivery",
@@ -299,12 +474,7 @@ async def test_executable_workflow_hands_off_artifacts_and_uses_stage_sandbox():
         },
         "implementer": {
             "capabilities": ["repository.read", "repository.write"],
-            "environment": {
-                "image": "implementation:local",
-                "workspace_access": "read-write",
-                "network_mode": "bridge",
-                "pool_profile": "implementation-pool",
-            },
+            "environment": stage_environment,
         },
     }
     saved_artifacts: dict[str, dict] = {}
@@ -362,8 +532,17 @@ async def test_executable_workflow_hands_off_artifacts_and_uses_stage_sandbox():
         "research-output": saved_artifacts["research-output"]
     }
     create.assert_awaited_once()
-    assert create.await_args.args[0]["workspace_access"] == "read-write"
-    assert create.await_args.args[0]["network_mode"] == "bridge"
+    assert create.await_args.args[0] == {
+        "name": "agentic-sdlc-task-stages-implement",
+        "workspace": "/tmp/workspace",
+        "image": stage_environment.get("image"),
+        "network_mode": stage_environment.get("network_mode", "none"),
+        "workspace_access": stage_environment.get("workspace_access", "read-write"),
+        "pool_profile": stage_environment.get(
+            "pool_profile", get_settings().azure_session_pool_profile
+        ),
+        "environment": stage_environment.get("variables", {}),
+    }
     kill.assert_awaited_once_with("implementation-container")
     assert saved_artifacts["workflow-run"]["status"] == "completed"
     assert any(

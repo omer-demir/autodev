@@ -103,8 +103,8 @@ async def test_azure_sandbox_round_trips_workspace_and_stops_session(tmp_path):
     provider = AzureContainerAppsSessionProvider(
         endpoint="https://pool.example.azurecontainerapps.io",
         network_mode="bridge",
-        pool_profile="python-hyperv-2cpu-2gi-egress",
-        cpu_limit=2,
+        pool_profile="python-hyperv-1cpu-2gi-egress",
+        cpu_limit=1,
         memory_mb=2048,
         token_provider=AsyncMock(return_value="test-token"),
         client=client,
@@ -118,7 +118,7 @@ async def test_azure_sandbox_round_trips_workspace_and_stops_session(tmp_path):
         created = await provider.create({
             "workspace": str(workspace),
             "network_mode": "bridge",
-            "pool_profile": "python-hyperv-2cpu-2gi-egress",
+            "pool_profile": "python-hyperv-1cpu-2gi-egress",
         })
         (workspace / "host-edit.txt").write_text("host edit")
         result = await provider.execute_args(created["container_id"], ["python", "--version"])
@@ -158,7 +158,7 @@ async def test_azure_sandbox_does_not_apply_export_over_newer_host_change(tmp_pa
         endpoint="https://pool.example.azurecontainerapps.io",
         network_mode="none",
         pool_profile="offline",
-        cpu_limit=2,
+        cpu_limit=1,
         memory_mb=2048,
         token_provider=AsyncMock(return_value="test-token"),
         client=client,
@@ -187,13 +187,32 @@ async def test_azure_sandbox_rejects_unenforceable_network_profile(tmp_path):
         endpoint="https://pool.example.azurecontainerapps.io",
         network_mode="none",
         pool_profile="offline",
-        cpu_limit=2,
+        cpu_limit=1,
         memory_mb=2048,
         token_provider=AsyncMock(return_value="test-token"),
     )
 
     with pytest.raises(RuntimeError, match="network mode is none"):
         await provider.create({"workspace": str(tmp_path), "network_mode": "bridge"})
+
+
+@pytest.mark.asyncio
+async def test_azure_sandbox_rejects_obsolete_resource_profile(tmp_path):
+    async with httpx.AsyncClient() as client:
+        provider = AzureContainerAppsSessionProvider(
+            endpoint="https://pool.example.azurecontainerapps.io",
+            network_mode="bridge",
+            pool_profile="python-hyperv-1cpu-2gi-egress",
+            cpu_limit=1,
+            memory_mb=2048,
+            token_provider=AsyncMock(return_value="test-token"),
+            client=client,
+        )
+        with pytest.raises(RuntimeError, match="but the workload requires"):
+            await provider.create({
+                "workspace": str(tmp_path),
+                "pool_profile": "python-hyperv-2cpu-2gi-egress",
+            })
 
 
 @pytest.mark.asyncio

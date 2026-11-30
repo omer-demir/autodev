@@ -54,7 +54,12 @@ async def resolve_agent_model(
     fallback_model = (task_model or "").strip() or configured_model
     fallback_source = "task_fallback" if (
         task_model or "").strip() else "configured_default"
-    if agent_provider and agent_model == "auto" and not (task_model or "").strip():
+    if (
+        agent_provider
+        and agent_model == "auto"
+        and not (task_model or "").strip()
+        and configured_provider.casefold() != "foundry"
+    ):
         return ModelSelection(
             provider=agent_provider,
             model="auto",

@@ -81,3 +81,22 @@ async def test_auto_agent_model_uses_its_declared_provider():
     assert selection.provider == "copilot"
     assert selection.model == "auto"
     assert selection.source == "agent_preference"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task_model", [None, "pilot-strong"])
+async def test_auto_agent_uses_foundry_without_requiring_copilot(task_model):
+    with patch(
+        "app.model_selection.list_provider_models", new=AsyncMock()
+    ) as discover:
+        selection = await resolve_agent_model(
+            {"model": {"provider": "copilot", "name": "auto"}},
+            task_model=task_model,
+            configured_provider="foundry",
+            configured_model="pilot-fast",
+        )
+
+    assert selection.provider == "foundry"
+    assert selection.model == (task_model or "pilot-fast")
+    assert selection.source == ("task_fallback" if task_model else "configured_default")
+    discover.assert_not_awaited()

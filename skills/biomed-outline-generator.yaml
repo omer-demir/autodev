@@ -1,0 +1,86 @@
+name: biomed-outline-generator
+version: 0.1.0
+description: Generates structured biomedical outlines for review articles, discussion
+  sections, and thesis proposals. Use when a user provides biomedical keywords, results/discussion
+  text, or a proposal title plus background and needs a directly usable academic writing
+  scaffold.
+instructions: "> **Source**: [https://github.com/aipoch/medical-research-skills](https://github.com/aipoch/medical-research-skills)\n\
+  \n# Biomedical Research Outline Generator\n\nThis is an **Academic Writing** skill\
+  \ for producing manuscript-grade biomedical outlines with deterministic headings\
+  \ and clear section logic.\n\n## Optional Validation Shortcut\n\nIf you want to\
+  \ confirm the local helper path exists before use:\n\n```bash\npython scripts/validate_skill.py\
+  \ --check\n```\n\nThis helper is optional. The primary workflow is still direct\
+  \ outline generation from user input.\n\n## When to Use\n\nUse this skill in biomedical\
+  \ contexts when the user wants one of these three outputs:\n\n- **Type I: Review\
+  \ Outline**\n  Input pattern: research directions, disease area, pathway keywords,\
+  \ or field description\n- **Type II: Discussion Outline**\n  Input pattern: results\
+  \ or discussion paragraphs containing observations, models, markers, statistics,\
+  \ or mechanisms\n- **Type III: Thesis / Proposal Outline**\n  Input pattern: `Title:`\
+  \ plus background, methods expectations, cohort notes, timeline, or validation requirements\n\
+  \n## When Not to Use\n\n- The request is clearly non-biomedical.\n- The user wants\
+  \ fabricated results, unsupported claims, or invented citations.\n- The request\
+  \ is for a complete manuscript draft rather than an outline.\n\n## Required Inputs\n\
+  \n- A biomedical topic, result paragraph, or proposal title with enough context\
+  \ to determine one of the three supported types.\n\nRecommended:\n\n- disease model\
+  \ or population\n- key molecules, pathways, or interventions\n- study aim or proposal\
+  \ objective\n- any special formatting or institutional requirements\n\n## Type Recognition\
+  \ Rules\n\n### Type I: Review Outline\n\nUse this type when the input is mostly:\n\
+  \n- topic keywords\n- field description\n- research direction\n\nSignals:\n\n- no\
+  \ explicit `Title:`\n- no detailed result paragraph\n- no proposal/timeline language\n\
+  \n### Type II: Discussion Outline\n\nUse this type when the input contains:\n\n\
+  - observations or findings\n- effect sizes or p-values\n- model systems such as\
+  \ cell, mouse, cohort, or patient data\n- mechanistic hints and limitations\n\n\
+  ### Type III: Thesis / Proposal Outline\n\nUse this type when the input contains:\n\
+  \n- `Title:`\n- proposal framing\n- background and aims\n- plan, feasibility, timeline,\
+  \ or expected outcomes\n\nIf the request is off-domain, stop and use the refusal\
+  \ contract in `## Fallback and Refusal Contract`.\n\n## Output Contract\n\n### Type\
+  \ I: Review Outline\n\nMust include:\n\n- title\n- abstract\n- keywords\n- introduction\n\
+  - `4-6` major chapters\n- `2-3` subchapters under each major chapter where appropriate\n\
+  - conclusion / outlook\n\n### Type II: Discussion Outline\n\nMust include:\n\n-\
+  \ summary of key findings\n- interpretation blocks\n- literature integration\n-\
+  \ limitations\n- future directions\n- conclusion\n\n### Type III: Thesis / Proposal\
+  \ Outline\n\nMust include:\n\n- project review / background\n- purpose and significance\n\
+  - research plan\n- feasibility / risk or ethics considerations\n- innovation\n-\
+  \ timeline\n- expected outcomes\n\n## Formatting Rules\n\n- Markdown headings only:\
+  \ `#`, `##`, `###`\n- Stable numeric hierarchy\n- concise, field-appropriate wording\n\
+  - no placeholder text like `to be added`\n- no fabricated results or unsupported\
+  \ claims\n\n## Workflow\n\n### 1. Validate domain and sufficiency\n\nConfirm that:\n\
+  \n- the topic is biomedical\n- there is enough information to classify the request\n\
+  - the requested output is an outline, not a full manuscript\n\n### 2. Detect type\n\
+  \nAssign Type I, II, or III using the rules above.\n\n### 3. Build the section skeleton\n\
+  \nUse the output contract for the detected type and keep section order deterministic.\n\
+  \n### 4. Enrich with academic logic\n\nFor each section, add actionable subpoints\
+  \ that reflect:\n\n- mechanism\n- evidence structure\n- limitations\n- validation\
+  \ or future work\n\n### 5. Final safety and writing pass\n\nCheck that:\n\n- the\
+  \ outline remains an outline\n- the tone is biomedical and academic\n- no claims\
+  \ exceed the source material\n\n## Fallback and Refusal Contract\n\nIf the input\
+  \ is non-biomedical or too weak to classify, respond with:\n\n```text\nCannot generate\
+  \ a biomedical outline yet.\nReason: <non-biomedical input / insufficient context\
+  \ / unsupported request>\nAccepted retry formats:\n- Review: biomedical keywords\
+  \ or topic direction\n- Discussion: biomedical results/discussion paragraph\n- Proposal:\
+  \ `Title:` plus background and objectives\n```\n\n## Validation and Safety Rules\n\
+  \n- Do not fabricate citations, statistics, or findings.\n- Do not convert associative\
+  \ findings into causal conclusions unless the source clearly supports that level\
+  \ of language.\n- For clinically adjacent topics, remain at academic-writing level\
+  \ rather than diagnostic or treatment advice.\n- Surface ethics, consent, privacy,\
+  \ or cohort-compliance considerations when the prompt clearly implies them.\n\n\
+  ## Deterministic Output Rules\n\n- Keep section order fixed for each type.\n- Use\
+  \ stable section labels across repeated runs.\n- If an expected item is missing,\
+  \ ask for it or leave the section high-level; do not hallucinate details.\n\n##\
+  \ Examples of Accepted Inputs\n\n### Type I\n\n```text\nResearch direction: tumor\
+  \ microenvironment, macrophage polarization, immune checkpoint resistance\nPlease\
+  \ generate a review outline.\n```\n\n### Type II\n\n```text\nIn our mouse model,\
+  \ anti-PD-1 reduced tumor burden, but the effect was lost after CSF1 overexpression.\
+  \ Please draft a discussion outline.\n```\n\n### Type III\n\n```text\nTitle: Exosomal\
+  \ miRNAs as early diagnostic biomarkers for Alzheimer's disease\nBackground: include\
+  \ plasma exosomes, qPCR versus small RNA-seq, validation cohort, and neuroinflammation\
+  \ markers.\n```\n\n## Completion Checklist\n\n- Type detection is explicit.\n- Output\
+  \ matches the correct outline contract.\n- The result is directly usable for academic\
+  \ drafting.\n- Any limitation or missing-input warning is surfaced clearly."
+source:
+  url: https://raw.githubusercontent.com/aipoch/medical-research-skills/main/scientific-skills/Academic%20Writing/biomed-outline-generator/SKILL.md
+  format: agent-skills
+  license: MIT
+  compatibility: null
+  declared_allowed_tools: null
+  trust: unreviewed

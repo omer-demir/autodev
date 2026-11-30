@@ -9,3 +9,4 @@ param registryIdentityResourceId = '/subscriptions/00000000-0000-0000-0000-00000
 param networkStatus = 'EgressDisabled'
 param readySessionInstances = 1
 param maxConcurrentSessions = 20
+param cpuCores = 1

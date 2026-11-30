@@ -1,17 +1,16 @@
-@description('Azure region for the family demo resources.')
+@description('Azure region for the pilot resources.')
 param location string = resourceGroup().location
 
 @minLength(5)
 @maxLength(18)
 @description('Lowercase prefix used to derive globally unique resource names.')
-param namePrefix string = 'autodev-family'
+param namePrefix string = 'autodev-pilot'
 
-@description('Public Cloudflare hostname, without a scheme.')
-param customDomain string
+@description('Existing Standard static public IP created by the pilot foundation in this resource group.')
+param publicIpName string
 
-@secure()
-@description('Token for a remotely managed Cloudflare Tunnel. Configure its public hostname to use http://gateway:8080.')
-param cloudflareTunnelToken string
+@description('Optional custom hostname, without a scheme. Defaults to the Azure public IP DNS hostname.')
+param customDomain string = ''
 
 @description('Existing Azure Container Registry name containing the API and web images.')
 param registryName string
@@ -48,7 +47,12 @@ param sessionExecutorRoleDefinitionId string
   'bridge'
 ])
 @description('Must match the immutable egress configuration of the selected session pool.')
-param sessionPoolNetworkMode string = 'none'
+param sessionPoolNetworkMode string = 'bridge'
+
+@description('Optional separate EgressDisabled pool for offline agents. Never route offline workloads to the egress-enabled pool.')
+param noEgressSessionPoolName string = ''
+
+param noEgressSessionPoolEndpoint string = ''
 
 @description('Microsoft Foundry project Responses endpoint.')
 param foundryResponsesEndpoint string
@@ -59,8 +63,23 @@ param foundryDefaultModel string
 @description('Foundry deployed model names displayed by AutoDev. The default model is added automatically if omitted.')
 param foundryModels array = []
 
-@description('Optional existing Microsoft Foundry/Cognitive Services account name. When set, the VM receives the supplied model invocation role and a private endpoint is created.')
-param foundryAccountName string = ''
+@description('Optional Foundry Anthropic base endpoint ending in /anthropic, on the same account as the Responses endpoint.')
+param foundryAnthropicEndpoint string = ''
+
+param foundryAnthropicModels array = []
+
+@description('Optional deployed image model used by the Responses image_generation tool.')
+param foundryImageGenerationDeployment string = ''
+
+@description('Optional reasoning summary mode supported by the selected Responses models.')
+param foundryReasoningSummary string = ''
+
+@description('Optional input/output token pricing keyed by provider/deployment for chat cost estimates.')
+param modelPricing object = {}
+
+@minLength(2)
+@description('Existing Microsoft Foundry account. The VM receives model invocation access and a private endpoint.')
+param foundryAccountName string
 
 @description('Resource group containing the existing Foundry account.')
 param foundryAccountResourceGroupName string = resourceGroup().name
@@ -68,10 +87,12 @@ param foundryAccountResourceGroupName string = resourceGroup().name
 @description('Subscription containing the existing Foundry account.')
 param foundryAccountSubscriptionId string = subscription().subscriptionId
 
-@description('Foundry model invocation role definition GUID. Required when foundryAccountName is set.')
-param foundryRoleDefinitionId string = ''
+@minLength(36)
+@maxLength(36)
+@description('Approved Foundry model invocation role definition GUID.')
+param foundryRoleDefinitionId string
 
-@description('Microsoft Entra tenant ID used for family sign-in.')
+@description('Microsoft Entra tenant ID used for pilot sign-in.')
 param tenantId string = tenant().tenantId
 
 @description('Microsoft Entra application client ID.')
@@ -92,25 +113,22 @@ param postgresPassword string
 @description('Stable high-entropy key used only as a compatibility fallback for encrypted database credentials.')
 param credentialMasterKey string
 
-@description('Linux administrator username. The VM has no public IP and accepts no inbound traffic.')
+@description('Linux administrator username. Only HTTPS is public; SSH remains closed.')
 param adminUsername string = 'azureuser'
 
 @description('SSH public key retained for private-network recovery access.')
 param adminSshPublicKey string
 
-@description('Cost-conscious VM size. Standard_B2as_v2 provides 2 vCPU and 8 GiB RAM in supported regions.')
-param vmSize string = 'Standard_B2as_v2'
+@minLength(1)
+@description('x64 Gen2 VM size supporting Premium disks and Trusted Launch. Standard_D2as_v7 provides 2 vCPU and 8 GiB RAM; check regional availability and cost.')
+param vmSize string = 'Standard_D2as_v7'
 
 @minValue(64)
-@description('Premium OS disk size in GiB. Application data and the local database are stored on this disk.')
+@description('Premium OS disk size in GiB for a new VM. Existing OS disks retain their size and storage tier. Application data and the local database are stored on this disk.')
 param osDiskSizeGb int = 128
 
-@allowed([
-  'defaultOutbound'
-  'natGateway'
-])
-@description('defaultOutbound avoids a NAT Gateway charge. Use natGateway when the region/subscription does not permit explicit default outbound access.')
-param outboundConnectivity string = 'defaultOutbound'
+@description('Attached managed OS disk resource ID when updating an existing VM. Leave empty for a new VM; the deployment script discovers this ID without changing the existing disk.')
+param existingOsDiskId string = ''
 
 @description('PostgreSQL image used by the VM Compose stack.')
 param postgresImage string = 'postgres:17-alpine'
@@ -118,33 +136,37 @@ param postgresImage string = 'postgres:17-alpine'
 @description('Redis image used by the VM Compose stack.')
 param redisImage string = 'redis:7.4-alpine'
 
-@description('Caddy image used as the private HTTP gateway.')
+@description('Caddy image used as the public HTTPS gateway with automatic TLS.')
 param gatewayImage string = 'caddy:2.10-alpine'
-
-@description('Cloudflare Tunnel image. Pin this to a tested immutable digest before long-term use.')
-param cloudflaredImage string = 'cloudflare/cloudflared:latest'
 
 @description('Tags applied to all supported resources.')
 param tags object = {
   workload: 'autodev'
-  environment: 'family-demo'
+  environment: 'pilot'
 }
+
+@description('Changes on each deployment so bootstrap also reloads rotated Key Vault secrets.')
+param bootstrapRevision string = utcNow()
 
 var token = uniqueString(subscription().id, resourceGroup().id, namePrefix)
 var vmName = take('${namePrefix}-vm', 64)
 var vnetName = take('${namePrefix}-vnet', 64)
 var storageName = take(toLower(replace('${namePrefix}${token}', '-', '')), 24)
 var keyVaultName = take(toLower('${namePrefix}-${token}-kv'), 24)
-var useNatGateway = outboundConnectivity == 'natGateway'
 var allFoundryModels = union([foundryDefaultModel], foundryModels)
 var entraLoginEndpoint = environment().authentication.loginEndpoint
 var oidcIssuer = '${entraLoginEndpoint}${tenantId}/v2.0'
 var oidcAuthorizationUrl = '${entraLoginEndpoint}${tenantId}/oauth2/v2.0/authorize'
 var oidcTokenUrl = '${entraLoginEndpoint}${tenantId}/oauth2/v2.0/token'
 var oidcJwksUrl = '${entraLoginEndpoint}${tenantId}/discovery/v2.0/keys'
-var webAppUrl = 'https://${customDomain}'
+var applicationHostname = empty(customDomain) ? publicIp.properties.dnsSettings.fqdn : customDomain
+var webAppUrl = 'https://${applicationHostname}'
 var blobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
 var keyVaultSecretsOfficerRoleId = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
+
+resource publicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' existing = {
+  name: publicIpName
+}
 
 resource foundryAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = if (!empty(foundryAccountName)) {
   scope: resourceGroup(foundryAccountSubscriptionId, foundryAccountResourceGroupName)
@@ -158,6 +180,19 @@ resource nsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
   properties: {
     securityRules: [
       {
+        name: 'AllowHttps'
+        properties: {
+          priority: 100
+          access: 'Allow'
+          direction: 'Inbound'
+          protocol: 'Tcp'
+          sourcePortRange: '*'
+          destinationPortRange: '443'
+          sourceAddressPrefix: 'Internet'
+          destinationAddressPrefix: '*'
+        }
+      }
+      {
         name: 'DenyAllInbound'
         properties: {
           priority: 4000
@@ -169,35 +204,6 @@ resource nsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
           sourceAddressPrefix: '*'
           destinationAddressPrefix: '*'
         }
-      }
-    ]
-  }
-}
-
-resource natPublicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = if (useNatGateway) {
-  name: '${namePrefix}-nat-pip'
-  location: location
-  tags: tags
-  sku: {
-    name: 'Standard'
-  }
-  properties: {
-    publicIPAllocationMethod: 'Static'
-  }
-}
-
-resource natGateway 'Microsoft.Network/natGateways@2024-05-01' = if (useNatGateway) {
-  name: '${namePrefix}-nat'
-  location: location
-  tags: tags
-  sku: {
-    name: 'Standard'
-  }
-  properties: {
-    idleTimeoutInMinutes: 10
-    publicIpAddresses: [
-      {
-        id: natPublicIp.id
       }
     ]
   }
@@ -219,17 +225,13 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
 resource vmSubnet 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' = {
   parent: vnet
   name: 'control-plane'
-  properties: union({
+  properties: {
     addressPrefix: '10.42.1.0/24'
-    defaultOutboundAccess: !useNatGateway
+    defaultOutboundAccess: false
     networkSecurityGroup: {
       id: nsg.id
     }
-  }, useNatGateway ? {
-    natGateway: {
-      id: natGateway.id
-    }
-  } : {})
+  }
 }
 
 resource privateEndpointSubnet 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' = {
@@ -315,20 +317,12 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enablePurgeProtection: true
     enableSoftDelete: true
     softDeleteRetentionInDays: 14
-    enabledForTemplateDeployment: true
+    enabledForTemplateDeployment: false
     publicNetworkAccess: 'Disabled'
     networkAcls: {
       bypass: 'None'
       defaultAction: 'Deny'
     }
-  }
-}
-
-resource cloudflareTokenSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
-  parent: keyVault
-  name: 'cloudflare-tunnel-token'
-  properties: {
-    value: cloudflareTunnelToken
   }
 }
 
@@ -586,6 +580,9 @@ resource nic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
         name: 'ipconfig1'
         properties: {
           privateIPAllocationMethod: 'Dynamic'
+          publicIPAddress: {
+            id: publicIp.id
+          }
           subnet: {
             id: vmSubnet.id
           }
@@ -595,7 +592,7 @@ resource nic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
   }
 }
 
-var bootstrap00 = loadTextContent('./family-demo/bootstrap.sh')
+var bootstrap00 = loadTextContent('./pilot/bootstrap.sh')
 var bootstrap01 = replace(bootstrap00, '__REGISTRY_NAME__', registryName)
 var bootstrap02 = replace(bootstrap01, '__KEY_VAULT_NAME__', keyVault.name)
 var bootstrap03 = replace(bootstrap02, '__STORAGE_ACCOUNT_NAME__', storage.name)
@@ -604,8 +601,7 @@ var bootstrap05 = replace(bootstrap04, '__WEB_IMAGE__', webImage)
 var bootstrap06 = replace(bootstrap05, '__POSTGRES_IMAGE__', postgresImage)
 var bootstrap07 = replace(bootstrap06, '__REDIS_IMAGE__', redisImage)
 var bootstrap08 = replace(bootstrap07, '__GATEWAY_IMAGE__', gatewayImage)
-var bootstrap09 = replace(bootstrap08, '__CLOUDFLARED_IMAGE__', cloudflaredImage)
-var bootstrap10 = replace(bootstrap09, '__CUSTOM_DOMAIN__', customDomain)
+var bootstrap10 = replace(bootstrap08, '__CUSTOM_DOMAIN__', applicationHostname)
 var bootstrap11 = replace(bootstrap10, '__FOUNDRY_ENDPOINT__', foundryResponsesEndpoint)
 var bootstrap12 = replace(bootstrap11, '__FOUNDRY_DEFAULT_MODEL__', foundryDefaultModel)
 var bootstrap13 = replace(bootstrap12, '__FOUNDRY_MODELS__', join(allFoundryModels, ','))
@@ -618,6 +614,15 @@ var bootstrap19 = replace(bootstrap18, '__OIDC_AUTHORIZATION_URL__', oidcAuthori
 var bootstrap20 = replace(bootstrap19, '__OIDC_TOKEN_URL__', oidcTokenUrl)
 var bootstrap21 = replace(bootstrap20, '__OIDC_CLIENT_ID__', oidcClientId)
 var bootstrap22 = replace(bootstrap21, '__WEB_APP_URL__', webAppUrl)
+var bootstrap23 = replace(bootstrap22, '__FOUNDRY_ANTHROPIC_ENDPOINT__', foundryAnthropicEndpoint)
+var bootstrap24 = replace(bootstrap23, '__FOUNDRY_ANTHROPIC_MODELS__', join(foundryAnthropicModels, ','))
+var bootstrap25 = replace(bootstrap24, '__FOUNDRY_IMAGE_GENERATION_DEPLOYMENT__', foundryImageGenerationDeployment)
+var bootstrap26 = replace(bootstrap25, '__FOUNDRY_REASONING_SUMMARY__', foundryReasoningSummary)
+var bootstrap27 = replace(bootstrap26, '__MODEL_PRICING_BASE64__', base64(string(modelPricing)))
+var bootstrap28 = replace(bootstrap27, '__NO_EGRESS_SESSION_POOL_ENDPOINT__', noEgressSessionPoolEndpoint)
+var bootstrap29 = replace(bootstrap28, '__MODEL_CHECK_BASE64__', base64(loadTextContent('./pilot/check-models.py')))
+var bootstrap30 = replace(bootstrap29, '__SESSION_POOL_PROFILE__', sessionPoolNetworkMode == 'bridge' ? 'python-hyperv-1cpu-2gi-egress' : 'python-hyperv-1cpu-2gi-no-egress')
+var bootstrap31 = replace(bootstrap30, '__BOOTSTRAP_REVISION__', bootstrapRevision)
 
 resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   name: vmName
@@ -637,18 +642,22 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
         sku: 'server'
         version: 'latest'
       }
-      osDisk: {
+      osDisk: empty(existingOsDiskId) ? {
         createOption: 'FromImage'
         diskSizeGB: osDiskSizeGb
         managedDisk: {
           storageAccountType: 'Premium_LRS'
+        }
+      } : {
+        createOption: 'FromImage'
+        managedDisk: {
+          id: existingOsDiskId
         }
       }
     }
     osProfile: {
       computerName: vmName
       adminUsername: adminUsername
-      customData: base64(bootstrap22)
       linuxConfiguration: {
         disablePasswordAuthentication: true
         provisionVMAgent: true
@@ -706,7 +715,7 @@ resource vmVaultRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-module vmRegistryRole './family-demo/acr-pull-role.bicep' = {
+module vmRegistryRole './pilot/acr-pull-role.bicep' = {
   name: 'vm-acr-pull-${token}'
   scope: resourceGroup(registrySubscriptionId, registryResourceGroupName)
   params: {
@@ -715,7 +724,7 @@ module vmRegistryRole './family-demo/acr-pull-role.bicep' = {
   }
 }
 
-module vmSessionExecutorRole './family-demo/session-executor-role.bicep' = {
+module vmSessionExecutorRole './pilot/session-executor-role.bicep' = {
   name: 'vm-session-executor-${token}'
   scope: resourceGroup(sessionPoolSubscriptionId, sessionPoolResourceGroupName)
   params: {
@@ -725,7 +734,17 @@ module vmSessionExecutorRole './family-demo/session-executor-role.bicep' = {
   }
 }
 
-module vmFoundryRole './family-demo/foundry-role.bicep' = if (!empty(foundryAccountName) && !empty(foundryRoleDefinitionId)) {
+module vmNoEgressSessionExecutorRole './pilot/session-executor-role.bicep' = if (!empty(noEgressSessionPoolName)) {
+  name: 'vm-offline-session-executor-${token}'
+  scope: resourceGroup(sessionPoolSubscriptionId, sessionPoolResourceGroupName)
+  params: {
+    sessionPoolName: noEgressSessionPoolName
+    principalId: vm.identity.principalId
+    roleDefinitionId: sessionExecutorRoleDefinitionId
+  }
+}
+
+module vmFoundryRole './pilot/foundry-role.bicep' = {
   name: 'vm-foundry-${token}'
   scope: resourceGroup(foundryAccountSubscriptionId, foundryAccountResourceGroupName)
   params: {
@@ -735,13 +754,48 @@ module vmFoundryRole './family-demo/foundry-role.bicep' = if (!empty(foundryAcco
   }
 }
 
+resource bootstrap 'Microsoft.Compute/virtualMachines/runCommands@2024-07-01' = {
+  parent: vm
+  name: 'autodev-bootstrap'
+  location: location
+  properties: {
+    source: {
+      script: bootstrap31
+    }
+    timeoutInSeconds: 3600
+    asyncExecution: false
+    treatFailureAsDeploymentFailure: true
+  }
+  dependsOn: [
+    vmRegistryRole
+    vmSessionExecutorRole
+    vmNoEgressSessionExecutorRole
+    vmFoundryRole
+    vmBlobRole
+    vmVaultRole
+    postgresPasswordSecret
+    credentialMasterKeySecret
+    oidcClientSecretResource
+    storagePrivateDnsGroup
+    vaultPrivateDnsGroup
+    foundryPrivateDnsGroup
+    blobPrivateDnsLink
+    vaultPrivateDnsLink
+    foundryServicesPrivateDnsLink
+    foundryCognitivePrivateDnsLink
+    foundryOpenAiPrivateDnsLink
+  ]
+}
+
 output vmId string = vm.id
+output vmName string = vm.name
 output vmPrincipalId string = vm.identity.principalId
 output vmPrivateIp string = nic.properties.ipConfigurations[0].properties.privateIPAddress
 output storageAccountName string = storage.name
 output storageAccountUrl string = storage.properties.primaryEndpoints.blob
 output keyVaultName string = keyVault.name
 output keyVaultUrl string = keyVault.properties.vaultUri
-output cloudflareOriginService string = 'http://gateway:8080'
+output publicHostname string = applicationHostname
+output publicIpAddress string = publicIp.properties.ipAddress
 output applicationUrl string = webAppUrl
 output foundryRoleConfigured bool = !empty(foundryAccountName) && !empty(foundryRoleDefinitionId)

@@ -955,51 +955,74 @@ function ListPanel({
 }
 function Changes({ detail }: { detail: TaskDetail }) {
   const changes = detail.artifacts.changes;
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const taskId = detail.task.id;
+  const revision = changes?.revision;
+  const [selectedPath, setSelectedPath] = useState("");
+  const [result, setResult] = useState<{
+    path: string;
+    revision: string;
+    diff: string;
+    error: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!selectedPath || !revision) return;
+    let active = true;
+    void api.taskChangeDiff(taskId, selectedPath).then(
+      (value) => {
+        if (!active) return;
+        const current = value.revision === revision;
+        setResult({
+          path: selectedPath,
+          revision,
+          diff: current ? value.diff : "",
+          error: current ? "" : "File changes have changed. Refresh the task before reviewing this diff.",
+        });
+      },
+      (cause: unknown) => {
+        if (!active) return;
+        setResult({
+          path: selectedPath,
+          revision,
+          diff: "",
+          error: describeApiError(cause),
+        });
+      },
+    );
+    return () => { active = false; };
+  }, [taskId, selectedPath, revision]);
+
   if (!changes)
     return (
       <Panel>
         <Empty text="File changes will appear during implementation." />
       </Panel>
     );
-  const selectedFile =
-    changes.files.find((file) => file.path === selectedPath) ??
-    changes.files[0];
-  const selectedPatch = selectedFile
-    ? (selectedFile.patch ?? extractFilePatch(changes.diff, selectedFile.path))
-    : "";
+  const loaded = result?.path === selectedPath && result.revision === revision;
+  const selectedPatch = loaded ? result.diff : "";
+  const error = loaded ? result.error : "";
   return (
     <div className="grid gap-5 xl:grid-cols-[280px_1fr]">
       <Panel>
         <PanelTitle icon={FileCode2} title="Changed files" />
-        <div className="divide-y divide-white/[.05]">
-          {changes.files.map((file) => (
-            <button
-              key={file.path}
-              type="button"
-              aria-pressed={file.path === selectedFile?.path}
-              onClick={() => setSelectedPath(file.path)}
-              className={`w-full px-4 py-3 text-left hover:bg-white/[.03] ${file.path === selectedFile?.path ? "bg-teal-300/[.05]" : ""}`}
-            >
-              <p className="break-all font-mono text-xs text-slate-300">
-                {file.path}
-              </p>
-              <p className="mt-1 font-mono text-[10px]">
-                <span className="text-emerald-400">+{file.additions}</span>{" "}
-                <span className="text-red-400">-{file.deletions}</span>
-              </p>
-            </button>
-          ))}
-        </div>
+        <ChangedFilesExplorer
+          taskId={taskId}
+          revision={changes.revision}
+          fileCount={changes.file_count}
+          selectedPath={selectedPath}
+          onSelect={setSelectedPath}
+        />
       </Panel>
       <Panel className="overflow-hidden">
         <div className="flex items-center justify-between gap-3 border-b border-white/[.06] px-4 py-3">
           <span className="truncate font-mono text-xs">
-            {selectedFile?.path ?? "Select a changed file"}
+            {selectedPath || "Select a changed file"}
           </span>
           <span className="shrink-0 text-[10px] text-slate-600">File diff</span>
         </div>
-        {selectedFile && selectedPatch ? (
+        {error ? (
+          <p role="alert" className="p-5 text-xs text-red-400">{error}</p>
+        ) : selectedPatch ? (
           <DiffEditor
             height="520px"
             language="diff"
@@ -1017,8 +1040,10 @@ function Changes({ detail }: { detail: TaskDetail }) {
         ) : (
           <Empty
             text={
-              selectedFile
-                ? "No patch is available for this file."
+              selectedPath
+                ? loaded
+                  ? "No patch is available for this file."
+                  : "Loading file diff..."
                 : "Select a changed file to review its diff."
             }
           />
@@ -1028,14 +1053,6 @@ function Changes({ detail }: { detail: TaskDetail }) {
   );
 }
 
-function extractFilePatch(diff: string, path: string) {
-  const sections = diff.split(/(?=^diff --git )/m);
-  return (
-    sections.find((section) =>
-      section.split("\n", 1)[0]?.endsWith(`b/${path}`),
-    ) ?? ""
-  );
-}
 function TerminalPanel({ detail }: { detail: TaskDetail }) {
   if (!detail.sandbox)
     return (

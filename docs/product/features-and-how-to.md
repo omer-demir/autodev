@@ -223,7 +223,9 @@ Deploy the supplied Bicep and custom image, grant the API workload identity the 
 WORKBENCH_SANDBOX_PROVIDER=azure
 WORKBENCH_AZURE_SESSION_POOL_ENDPOINT=<https-endpoint>
 WORKBENCH_AZURE_SESSION_POOL_NETWORK_MODE=none
-WORKBENCH_AZURE_SESSION_POOL_PROFILE=python-hyperv-2cpu-2gi-no-egress
+WORKBENCH_AZURE_SESSION_POOL_PROFILE=python-hyperv-1cpu-2gi-no-egress
+WORKBENCH_AZURE_SESSION_POOL_CPU_LIMIT=1
+WORKBENCH_AZURE_SESSION_POOL_MEMORY_MB=2048
 ```
 
 The control plane imports the worktree before a command, exports changes afterward, and rejects concurrent host modification using fingerprints.

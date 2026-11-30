@@ -1,6 +1,11 @@
-# Azure session deployment
+---
+title: Azure session deployment
+description: Deploy Azure Container Apps dynamic sessions and choose a control-plane hosting profile.
+---
 
-For a lower-cost family-only deployment that runs the control plane on one private VM and uses Cloudflare Tunnel as its only application ingress, see [Private Azure family demo through Cloudflare](azure-family-demo.md).
+For the pilot chatbot deployment with multiple Foundry models, an Azure VM,
+Azure-provided DNS, and HTTPS-only ingress, follow the
+[Azure HTTPS pilot runbook](azure-pilot.md).
 
 The Azure sandbox uses a custom Azure Container Apps dynamic session pool. Each session runs in a Hyper-V boundary. Deploy separate pools for the `none` and `bridge` agent network profiles; a pool's egress mode is immutable for an active workload and the API fails closed on a profile mismatch.
 
@@ -19,7 +24,13 @@ Pin `sessionImage` to an immutable digest for production. Grant the user-assigne
 
 ## Deploy the pool
 
-Create an Azure Container Apps managed environment, update `infra/azure/main.bicepparam`, then run:
+Create a Workload profiles Container Apps environment with the built-in
+Consumption profile, then update `infra/azure/main.bicepparam`. Legacy
+Consumption-only environments do not support these session pools. The
+[pilot foundation](../infra/azure/pilot-foundation.bicep) declares the required
+profile. For an existing legacy environment, follow the
+[environment repair steps](azure-pilot.md#repair-a-consumption-only-session-environment).
+Then run:
 
 ```bash
 az deployment group create \
@@ -34,12 +45,30 @@ Grant the API workload identity the Azure ContainerApps Session Executor role sc
 WORKBENCH_SANDBOX_PROVIDER=azure
 WORKBENCH_AZURE_SESSION_POOL_ENDPOINT=<sessionPoolEndpoint>
 WORKBENCH_AZURE_SESSION_POOL_NETWORK_MODE=none
-WORKBENCH_AZURE_SESSION_POOL_PROFILE=python-hyperv-2cpu-2gi-no-egress
-WORKBENCH_AZURE_SESSION_POOL_CPU_LIMIT=2
+WORKBENCH_AZURE_SESSION_POOL_PROFILE=python-hyperv-1cpu-2gi-no-egress
+WORKBENCH_AZURE_SESSION_POOL_CPU_LIMIT=1
 WORKBENCH_AZURE_SESSION_POOL_MEMORY_MB=2048
 ```
 
 The API authenticates with `DefaultAzureCredential`. Do not put Azure credentials in agent definitions or session environment variables.
+
+Timed sessions require `cooldownPeriodInSeconds` between 300 and 3600.
+The template enforces that range and defaults to 300 seconds; shorter values
+fail Azure validation. Custom-container dynamic pools require
+`0 < readySessionInstances < maxConcurrentSessions`; the template requires at
+least one ready instance and a concurrency limit of at least two. When changing
+these parameters, keep the ready count strictly below the concurrency limit.
+The pilot uses one ready instance, a concurrency cap of two, and a 300-second
+cooldown in each of the online and offline pools. Both pools maintain warm
+capacity and can incur idle charges even when the VM is deallocated.
+
+The pilot uses one CPU and 2Gi of memory per session. The shared template supports
+one or two whole CPUs and defaults memory to 2Gi per CPU: `cpuCores=1` uses
+`memory=2Gi`, while `cpuCores=2` uses `memory=4Gi`. If you override memory
+explicitly, keep that pairing. Two CPUs with 2Gi is not supported.
+Keep the application limits and agent pool profiles aligned with the deployed
+size. The bundled agents use `python-hyperv-1cpu-2gi-egress` or
+`python-hyperv-1cpu-2gi-no-egress`.
 
 ## Deploy the control plane
 
@@ -93,26 +122,32 @@ Grant the emitted workload identity the model invocation role required by the co
 
 ## Operations
 
-The deployment enables startup and liveness probes, sends all pool logs and metrics to Log Analytics, and alerts when a pool configured with ready capacity reports no ready sessions for five minutes.
+The session-pool template uses the `2026-07-01` stable API, whose container
+schema supports the configured startup and liveness probes. Its diagnostic
+setting exports `AllMetrics` to the per-pool Log Analytics workspace and alerts
+when a pool configured with ready capacity reports no ready sessions for five
+minutes. Session pools do not expose log categories or the `allLogs` category
+group, so the pool diagnostic setting must not request them. Derived workspace
+names stay within 63 characters; existing names for pool names up to 58
+characters are unchanged.
 
-Useful Log Analytics tables:
+Session logs belong to the Container Apps managed environment, not the pool's
+diagnostic setting. The pilot foundation keeps direct `log-analytics` logging
+enabled on the environment, targeting `${namePrefix}-logs`. Query that workspace
+for session console output:
 
 ```kusto
-AppEnvSessionConsoleLogs
+AppEnvSessionConsoleLogs_CL
 | where TimeGenerated > ago(1h)
 | order by TimeGenerated desc
 ```
 
-```kusto
-AppEnvSessionLifecycleLogs
-| where TimeGenerated > ago(1h)
-| order by TimeGenerated desc
-```
-
-```kusto
-AppEnvSessionPoolEvents
-| where TimeGenerated > ago(1h)
-| order by TimeGenerated desc
-```
+For an environment separately configured to use Azure Monitor diagnostic
+settings instead of direct Log Analytics logging, the session log categories
+are `AppEnvSessionConsoleLogs`, `AppEnvSessionLifeCycleLogs`, and
+`AppEnvSessionPoolEventLogs`. Configure them at environment scope, not pool
+scope. The corresponding resource-specific tables are
+`AppEnvSessionConsoleLogs`, `AppEnvSessionLifecycleLogs`, and
+`AppEnvSessionPoolEventLogs`.
 
 The custom image rejects unsafe archives and credential-like environment names. The control plane imports the latest host workspace before every command, exports remote changes immediately afterward, and refuses to apply an export if the host changed concurrently.
